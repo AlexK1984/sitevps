@@ -19,6 +19,7 @@ class WalletAccountTest extends TestCase
 
     public function test_verified_yookassa_top_up_credits_the_same_wallet_only_once(): void
     {
+        Queue::fake();
         config([
             'services.yookassa.shop_id' => 'shop-test',
             'services.yookassa.secret_key' => 'secret-test',
@@ -134,7 +135,7 @@ class WalletAccountTest extends TestCase
             ->assertSee('Лицевой счёт')
             ->assertSee('Возврат по обращению клиента')
             ->assertSee('749,50 ₽');
-        $this->actingAs($user)->get(route('dashboard'))
+        $this->actingAs($user->fresh())->get(route('dashboard'))
             ->assertOk()
             ->assertSee('749,50 ₽')
             ->assertSee('Возврат по обращению клиента');
