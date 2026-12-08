@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
-#[Fillable(['name', 'email', 'password', 'is_admin', 'is_active', 'assigned_panel_id', 'telegram_user_id'])]
+#[Fillable(['name', 'email', 'password', 'is_admin', 'is_active', 'assigned_panel_id', 'telegram_user_id', 'balance_kopecks'])]
 #[Hidden(['password', 'remember_token', 'telegram_user_id'])]
 class User extends Authenticatable
 {
@@ -40,6 +40,7 @@ class User extends Authenticatable
             'password' => 'hashed',
             'is_admin' => 'boolean',
             'is_active' => 'boolean',
+            'balance_kopecks' => 'integer',
         ];
     }
 
@@ -56,5 +57,10 @@ class User extends Authenticatable
     public function subscription(): HasOne
     {
         return $this->hasOne(Subscription::class);
+    }
+
+    public function walletTransactions(): HasMany
+    {
+        return $this->hasMany(WalletTransaction::class);
     }
 }

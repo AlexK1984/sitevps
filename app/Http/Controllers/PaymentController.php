@@ -4,15 +4,16 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\InternalTestPaymentException;
 use App\Exceptions\PaymentGatewayException;
+use App\Exceptions\WalletException;
 use App\Jobs\ProvisionSubscription;
 use App\Models\Order;
 use App\Models\PaymentSettings;
 use App\Models\Tariff;
-use App\Services\CheckoutService;
 use App\Services\InternalTestPaymentService;
-use App\Services\NowPaymentsCheckoutService;
 use App\Services\NowPaymentsClient;
 use App\Services\PaymentEventLogger;
+use App\Services\WalletCheckoutService;
+use App\Services\WalletService;
 use App\Services\YooKassaClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -44,7 +45,9 @@ class PaymentController extends Controller
         }
 
         if ($created) {
-            ProvisionSubscription::dispatch($order->id);
+            if ($order->wasRecentlyCreated) {
+                ProvisionSubscription::dispatch($order->id);
+            }
         }
 
         return back()->with('status', $created
@@ -52,97 +55,102 @@ class PaymentController extends Controller
             : 'Этот тестовый запрос уже был обработан; повторная выдача не запускалась.');
     }
 
-    public function create(Request $request, Tariff $tariff, CheckoutService $checkout): RedirectResponse
+    public function create(Request $request, Tariff $tariff, WalletCheckoutService $checkout): RedirectResponse
     {
-        return $this->createYooKassaCheckout($request, $tariff, $checkout);
+        return $this->createWalletPurchase($request, $tariff, $checkout);
     }
 
-    public function createReplacement(Request $request, Tariff $tariff, CheckoutService $checkout): RedirectResponse
+    public function createReplacement(Request $request, Tariff $tariff, WalletCheckoutService $checkout): RedirectResponse
     {
-        return $this->createYooKassaCheckout($request, $tariff, $checkout, replacement: true);
-    }
-
-    private function createYooKassaCheckout(
-        Request $request,
-        Tariff $tariff,
-        CheckoutService $checkout,
-        bool $replacement = false,
-    ): RedirectResponse {
-        abort_unless($tariff->is_active, 404);
-
-        if (! $this->checkoutActionAllowed($request, $tariff, $replacement)) {
-            return back()->withErrors(['payment' => 'Для смены активного тарифа выберите «Сменить на этот тариф»; обычная оплата предназначена для его продления.']);
-        }
-
-        if (! PaymentSettings::current()->yookassa_enabled) {
-            return back()->withErrors(['payment' => 'Оплата через ЮKassa временно отключена.']);
-        }
-
-        try {
-            $order = $checkout->create($request->user(), $tariff, route('dashboard', absolute: true), $replacement);
-        } catch (PaymentGatewayException) {
-            return back()->withErrors(['payment' => 'Оплата временно недоступна. Попробуйте позже.']);
-        }
-
-        return redirect()->away($order->payment_url);
+        return $this->createWalletPurchase($request, $tariff, $checkout, replacement: true);
     }
 
     public function createNowPayments(
         Request $request,
         Tariff $tariff,
-        NowPaymentsCheckoutService $checkout,
+        WalletCheckoutService $checkout,
     ): RedirectResponse {
-        return $this->createNowPaymentsCheckout($request, $tariff, $checkout);
+        return $this->createWalletPurchase($request, $tariff, $checkout);
     }
 
     public function createNowPaymentsReplacement(
         Request $request,
         Tariff $tariff,
-        NowPaymentsCheckoutService $checkout,
+        WalletCheckoutService $checkout,
     ): RedirectResponse {
-        return $this->createNowPaymentsCheckout($request, $tariff, $checkout, replacement: true);
+        return $this->createWalletPurchase($request, $tariff, $checkout, replacement: true);
     }
 
-    private function createNowPaymentsCheckout(
+    private function createWalletPurchase(
         Request $request,
         Tariff $tariff,
-        NowPaymentsCheckoutService $checkout,
+        WalletCheckoutService $checkout,
         bool $replacement = false,
     ): RedirectResponse {
         abort_unless($tariff->is_active, 404);
+        $validated = $request->validate([
+            'idempotency_key' => ['nullable', 'uuid'],
+        ]);
 
-        if (! $this->checkoutActionAllowed($request, $tariff, $replacement)) {
-            return back()->withErrors(['payment' => 'Для смены активного тарифа выберите «Сменить на этот тариф»; обычная оплата предназначена для его продления.']);
+        try {
+            $order = $checkout->purchaseSubscription(
+                $request->user(),
+                $tariff,
+                $replacement,
+                $validated['idempotency_key'] ?? null,
+            );
+        } catch (WalletException $exception) {
+            return back()->withErrors(['wallet' => $exception->getMessage()]);
         }
 
+        if ($order->wasRecentlyCreated) {
+            ProvisionSubscription::dispatch($order->id);
+        }
+
+        return back()->with('status', 'Подписка оплачена с лицевого счёта и передана в обработку.');
+    }
+
+    public function createWalletTopUp(Request $request, WalletCheckoutService $checkout): RedirectResponse
+    {
+        $validated = $request->validate([
+            'amount_rubles' => ['required', 'string', 'regex:/^\d{1,8}(?:[.,]\d{1,2})?$/'],
+            'provider' => ['required', 'in:yookassa,nowpayments'],
+        ]);
+
+        $amount = str_replace(',', '.', $validated['amount_rubles']);
+        [$rubles, $kopecks] = array_pad(explode('.', $amount, 2), 2, '');
+        $amountKopecks = ((int) $rubles * 100) + (int) str_pad($kopecks, 2, '0');
         $settings = PaymentSettings::current();
-        if (! $settings->nowpayments_enabled
-            || ! $settings->nowpayments_rub_verified
-            || ! $settings->nowpaymentsConfiguredInAdmin()) {
-            return back()->withErrors(['payment' => 'Оплата через NOWPayments временно недоступна.']);
+        $provider = $validated['provider'];
+
+        if ($provider === 'yookassa' && (! $settings->yookassa_enabled || ! app(YooKassaClient::class)->configured())) {
+            return back()->withErrors(['wallet_topup' => 'Пополнение через ЮKassa временно недоступно.']);
+        }
+        if ($provider === 'nowpayments'
+            && (! $settings->nowpayments_enabled || ! $settings->nowpayments_rub_verified || ! app(NowPaymentsClient::class)->configured())) {
+            return back()->withErrors(['wallet_topup' => 'Пополнение через NOWPayments временно недоступно.']);
         }
 
         try {
-            $order = $checkout->create($request->user(), $tariff, $replacement);
-        } catch (PaymentGatewayException) {
-            return back()->withErrors(['payment' => 'Не удалось создать счёт. Попробуйте позже.']);
+            $order = $checkout->createTopUp(
+                $request->user(),
+                $amountKopecks,
+                $provider,
+                route('dashboard', absolute: true),
+            );
+        } catch (WalletException|PaymentGatewayException $exception) {
+            return back()->withErrors(['wallet_topup' => $exception->getMessage()]);
         }
 
         return redirect()->away($order->payment_url);
     }
 
-    private function checkoutActionAllowed(Request $request, Tariff $tariff, bool $replacement): bool
-    {
-        $subscription = $request->user()->subscription()->first();
-        $hasActiveSubscription = $subscription?->isActive() ?? false;
-        $isDifferentTariff = $hasActiveSubscription && $subscription->tariff_id !== $tariff->id;
-
-        return $replacement
-            ? $isDifferentTariff
-            : ! $isDifferentTariff;
-    }
-
-    public function webhook(Request $request, YooKassaClient $yooKassa, PaymentEventLogger $events): JsonResponse
+    public function webhook(
+        Request $request,
+        YooKassaClient $yooKassa,
+        PaymentEventLogger $events,
+        WalletService $wallet,
+    ): JsonResponse
     {
         $paymentId = $request->input('object.id');
 
@@ -204,30 +212,37 @@ class PaymentController extends Controller
             return response()->json(['received' => true]);
         }
 
-        $shouldProvision = DB::transaction(function () use ($order, $events): bool {
+        $shouldProvision = DB::transaction(function () use ($order, $events, $wallet): bool {
             $lockedOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
 
             if ($lockedOrder->paid_at) {
-                return in_array($lockedOrder->status, ['paid_unassigned', 'provisioning_failed'], true);
+                return $lockedOrder->purpose !== 'wallet_topup'
+                    && in_array($lockedOrder->status, ['paid_unassigned', 'provisioning_failed'], true);
             }
 
             $oldStatus = $lockedOrder->status;
+            $newStatus = $lockedOrder->purpose === 'wallet_topup' ? 'wallet_credited' : 'paid_unassigned';
             $lockedOrder->update([
                 'paid_at' => now(),
-                'status' => 'paid_unassigned',
+                'status' => $newStatus,
                 'error_message' => null,
             ]);
+            if ($lockedOrder->purpose === 'wallet_topup') {
+                $wallet->creditTopUp($lockedOrder);
+            }
             $events->record(
                 'yookassa',
-                'webhook_verified',
-                'Успешная оплата подтверждена запросом к ЮKassa.',
+                $lockedOrder->purpose === 'wallet_topup' ? 'wallet_topup_credited' : 'webhook_verified',
+                $lockedOrder->purpose === 'wallet_topup'
+                    ? 'Пополнение лицевого счёта подтверждено ЮKassa.'
+                    : 'Успешная оплата подтверждена запросом к ЮKassa.',
                 $lockedOrder,
                 statusFrom: $oldStatus,
-                statusTo: 'paid_unassigned',
+                statusTo: $newStatus,
                 idempotencyKey: 'yookassa-paid-order:'.$lockedOrder->id,
             );
 
-            return true;
+            return $lockedOrder->purpose !== 'wallet_topup';
         });
 
         if ($shouldProvision) {
@@ -241,6 +256,7 @@ class PaymentController extends Controller
         Request $request,
         NowPaymentsClient $nowPayments,
         PaymentEventLogger $events,
+        WalletService $wallet,
     ): JsonResponse {
         $rawBody = $request->getContent();
         $signature = $request->header('x-nowpayments-sig');
@@ -372,30 +388,38 @@ class PaymentController extends Controller
             return response()->json(['received' => true]);
         }
 
-        $paymentState = DB::transaction(function () use ($order, $paymentId, $events): string {
+        $paymentState = DB::transaction(function () use ($order, $paymentId, $events, $wallet): string {
             $lockedOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
             if ($lockedOrder->paid_at) {
-                return $lockedOrder->payment_id === (string) $paymentId ? 'already_paid' : 'different_payment';
+                return $lockedOrder->payment_id === (string) $paymentId
+                    ? ($lockedOrder->purpose === 'wallet_topup' ? 'already_credited' : 'already_paid')
+                    : 'different_payment';
             }
 
             $oldStatus = $lockedOrder->status;
+            $newStatus = $lockedOrder->purpose === 'wallet_topup' ? 'wallet_credited' : 'paid_unassigned';
             $lockedOrder->update([
                 'payment_id' => (string) $paymentId,
                 'paid_at' => now(),
-                'status' => 'paid_unassigned',
+                'status' => $newStatus,
                 'error_message' => null,
             ]);
+            if ($lockedOrder->purpose === 'wallet_topup') {
+                $wallet->creditTopUp($lockedOrder);
+            }
             $events->record(
                 'nowpayments',
-                'webhook_verified',
-                'Оплата завершена и подтверждена запросом к NOWPayments.',
+                $lockedOrder->purpose === 'wallet_topup' ? 'wallet_topup_credited' : 'webhook_verified',
+                $lockedOrder->purpose === 'wallet_topup'
+                    ? 'Пополнение лицевого счёта завершено и подтверждено NOWPayments.'
+                    : 'Оплата завершена и подтверждена запросом к NOWPayments.',
                 $lockedOrder,
                 statusFrom: $oldStatus,
-                statusTo: 'paid_unassigned',
+                statusTo: $newStatus,
                 idempotencyKey: 'nowpayments-paid-order:'.$lockedOrder->id,
             );
 
-            return 'paid';
+            return $lockedOrder->purpose === 'wallet_topup' ? 'credited' : 'paid';
         });
 
         if ($paymentState === 'different_payment') {

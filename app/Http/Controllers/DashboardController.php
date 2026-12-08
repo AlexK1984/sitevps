@@ -32,8 +32,12 @@ class DashboardController extends Controller
             'testPaymentIdempotencyKeys' => $tariffs->mapWithKeys(
                 fn (Tariff $tariff): array => [$tariff->id => (string) Str::uuid()],
             ),
+            'walletPurchaseIdempotencyKeys' => $tariffs->mapWithKeys(
+                fn (Tariff $tariff): array => [$tariff->id => (string) Str::uuid()],
+            ),
             'subscription' => $user->subscription()->with(['panel', 'tariff'])->first(),
             'orders' => $user->orders()->with('tariff')->latest()->limit(10)->get(),
+            'walletTransactions' => $user->walletTransactions()->with('actor')->latest()->limit(10)->get(),
             'telegramBotName' => config('services.telegram.bot_name'),
             'yookassaAvailable' => $paymentSettings->yookassa_enabled && $yooKassa->configured(),
             'nowPaymentsAvailable' => $paymentSettings->nowpayments_enabled

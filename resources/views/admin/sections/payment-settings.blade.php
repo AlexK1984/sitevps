@@ -7,9 +7,7 @@
             <input type="hidden" name="yookassa_enabled" value="0">
             <label class="checkbox"><input type="checkbox" name="yookassa_enabled" value="1" @checked($paymentSettings->yookassa_enabled)> Разрешить оплату через ЮKassa</label>
             <p class="muted">Платёжные реквизиты задаются ниже или остаются в серверном файле .env.</p>
-            <input type="hidden" name="telegram_stars_enabled" value="0">
-            <label class="checkbox"><input type="checkbox" name="telegram_stars_enabled" value="1" @checked($paymentSettings->telegram_stars_enabled)> Разрешить Telegram Stars в боте</label>
-            <p class="muted">Токен бота задаётся выше или в .env; секрет webhook остаётся в .env. Для каждого тарифа укажите цену в Stars ниже.</p>
+            <p class="muted">Подписки в Telegram оплачиваются с общего рублёвого лицевого счёта. Telegram Stars отключены.</p>
             <input type="hidden" name="nowpayments_enabled" value="0">
             <label class="checkbox"><input type="checkbox" name="nowpayments_enabled" value="1" @checked($paymentSettings->nowpayments_enabled)> Разрешить оплату через NOWPayments</label>
             <p class="muted">Включение доступно только после сохранения реквизитов и проверки поддержки RUB через API NOWPayments.</p>

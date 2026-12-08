@@ -43,7 +43,9 @@ class NowPaymentsClient
             'price_amount' => $amount,
             'price_currency' => 'rub',
             'order_id' => $order->reference,
-            'order_description' => 'VPN subscription: '.mb_substr((string) $order->tariff?->name, 0, 150),
+            'order_description' => $order->purpose === 'wallet_topup'
+                ? 'VPN account top-up'
+                : 'VPN subscription: '.mb_substr((string) $order->tariff?->name, 0, 150),
             'ipn_callback_url' => $ipnUrl,
             'success_url' => $successUrl,
             'cancel_url' => $cancelUrl,

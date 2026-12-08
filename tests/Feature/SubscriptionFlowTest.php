@@ -231,7 +231,7 @@ class SubscriptionFlowTest extends TestCase
 
         $this->assertDatabaseHas('payment_settings', [
             'id' => 1,
-            'telegram_stars_enabled' => true,
+            'telegram_stars_enabled' => false,
             'nowpayments_enabled' => false,
             'nowpayments_rub_verified' => false,
         ]);
@@ -280,7 +280,7 @@ class SubscriptionFlowTest extends TestCase
         $this->assertFalse($settings->fresh()->nowpayments_rub_verified);
     }
 
-    public function test_nowpayments_checkout_creates_ruble_invoice_and_persists_provider_url(): void
+    public function test_nowpayments_wallet_top_up_creates_ruble_invoice_and_persists_provider_url(): void
     {
         Queue::fake();
         Http::fake([
@@ -296,12 +296,16 @@ class SubscriptionFlowTest extends TestCase
             'nowpayments_rub_verified' => true,
         ]);
         $user = User::factory()->create();
-        $tariff = $this->createTariff();
 
-        $this->actingAs($user)->post(route('checkout.nowpayments', $tariff))
+        $this->actingAs($user)->post(route('wallet.top-up'), [
+            'amount_rubles' => '12.99',
+            'provider' => 'nowpayments',
+        ])
             ->assertRedirect('https://nowpayments.io/payment/?iid=invoice-123');
 
         $order = Order::query()->where('user_id', $user->id)->firstOrFail();
+        $this->assertSame('wallet_topup', $order->purpose);
+        $this->assertNull($order->tariff_id);
         $this->assertSame('nowpayments', $order->payment_method);
         $this->assertSame('RUB', $order->payment_currency);
         $this->assertSame('invoice-123', $order->nowpayments_invoice_id);
@@ -890,24 +894,17 @@ class SubscriptionFlowTest extends TestCase
             && ! str_contains($request->url(), 'legacy-telegram-token'));
     }
 
-    public function test_admin_can_set_a_tariff_price_in_telegram_stars(): void
+    public function test_telegram_stars_cannot_be_enabled_for_wallet_only_payments(): void
     {
         $admin = User::factory()->create(['is_admin' => true]);
-        $tariff = $this->createTariff();
 
-        $this->actingAs($admin)->put('/admin/tariffs/'.$tariff->id, [
-            'name' => $tariff->name,
-            'slug' => $tariff->slug,
-            'description' => $tariff->description,
-            'price_rubles' => '12.99',
-            'price_stars' => 50,
-            'duration_days' => $tariff->duration_days,
-            'traffic_gb' => $tariff->traffic_gb,
-            'connection_limit' => $tariff->connection_limit,
-            'is_active' => '1',
+        $this->actingAs($admin)->put('/admin/payment-settings', [
+            'yookassa_enabled' => '0',
+            'telegram_stars_enabled' => '1',
         ])->assertRedirect();
 
-        $this->assertDatabaseHas('tariffs', ['id' => $tariff->id, 'price_stars' => 50]);
+        $this->assertFalse(PaymentSettings::current()->telegram_stars_enabled);
+        $this->get('/admin/payment-settings')->assertSee('Telegram Stars отключены');
     }
 
     public function test_admin_panel_view_does_not_expose_panel_password(): void
@@ -1517,7 +1514,7 @@ class SubscriptionFlowTest extends TestCase
         $this->assertNull($panel->fresh()->inbound_id);
     }
 
-    public function test_checkout_creates_a_yookassa_payment_with_an_idempotency_key(): void
+    public function test_yookassa_wallet_top_up_creates_a_payment_with_an_idempotency_key(): void
     {
         config([
             'services.yookassa.shop_id' => 'shop-test',
@@ -1526,7 +1523,7 @@ class SubscriptionFlowTest extends TestCase
             'services.yookassa.tax_system_code' => '2',
         ]);
 
-        $tariff = $this->createTariff();
+        PaymentSettings::current()->update(['yookassa_enabled' => true]);
         $user = User::factory()->create();
 
         Http::fake([
@@ -1536,19 +1533,21 @@ class SubscriptionFlowTest extends TestCase
             ]),
         ]);
 
-        $this->actingAs($user)->post('/checkout/'.$tariff->id)
+        $this->actingAs($user)->post(route('wallet.top-up'), [
+            'amount_rubles' => '12.99',
+            'provider' => 'yookassa',
+        ])
             ->assertRedirect('https://pay.example.com/confirm');
 
-        $this->assertDatabaseHas('orders', [
-            'user_id' => $user->id,
-            'tariff_id' => $tariff->id,
-            'amount_kopecks' => 1299,
-            'payment_id' => 'payment-created',
-            'status' => 'pending',
-        ]);
+        $order = Order::query()->where('user_id', $user->id)->firstOrFail();
+        $this->assertSame('wallet_topup', $order->purpose);
+        $this->assertNull($order->tariff_id);
+        $this->assertSame(1299, $order->amount_kopecks);
+        $this->assertSame('payment-created', $order->payment_id);
+        $this->assertSame('pending', $order->status);
         $this->assertDatabaseHas('payment_events', [
             'provider' => 'yookassa',
-            'event_type' => 'payment_request_created',
+            'event_type' => 'wallet_topup_invoice_created',
             'status_to' => 'pending',
         ]);
 
@@ -1560,16 +1559,10 @@ class SubscriptionFlowTest extends TestCase
             && data_get($request->data(), 'receipt.customer.email') === $user->email);
     }
 
-    public function test_active_user_can_order_a_tariff_replacement_without_changing_current_access_before_payment(): void
+    public function test_active_user_can_replace_a_tariff_using_the_wallet_without_changing_current_access_before_provisioning(): void
     {
-        config([
-            'services.yookassa.shop_id' => 'shop-test',
-            'services.yookassa.secret_key' => 'secret-test',
-            'services.yookassa.receipt_vat_code' => '4',
-            'services.yookassa.tax_system_code' => '2',
-        ]);
-        PaymentSettings::current()->update(['yookassa_enabled' => true]);
-        $user = User::factory()->create();
+        Queue::fake();
+        $user = User::factory()->create(['balance_kopecks' => 5000]);
         $currentTariff = $this->createTariff();
         $newTariff = Tariff::query()->create([
             'name' => 'Quarterly',
@@ -1592,13 +1585,6 @@ class SubscriptionFlowTest extends TestCase
             'connection_limit' => 2,
             'status' => 'active',
         ]);
-        Http::fake([
-            'https://api.yookassa.ru/v3/payments' => Http::response([
-                'id' => 'replacement-payment',
-                'confirmation' => ['confirmation_url' => 'https://pay.example.com/replacement'],
-            ]),
-        ]);
-
         $this->actingAs($user)->get(route('dashboard'))
             ->assertOk()
             ->assertSee(route('checkout.replace', $newTariff), false)
@@ -1606,15 +1592,17 @@ class SubscriptionFlowTest extends TestCase
             ->assertDontSee('action="'.route('checkout', $newTariff).'"', false);
 
         $this->post(route('checkout', $newTariff))
-            ->assertSessionHasErrors('payment');
+            ->assertSessionHasErrors('wallet');
         $this->assertDatabaseCount('orders', 0);
 
         $this->post(route('checkout.replace', $newTariff))
-            ->assertRedirect('https://pay.example.com/replacement');
+            ->assertRedirect()->assertSessionHas('status');
 
         $order = Order::query()->where('user_id', $user->id)->firstOrFail();
+        $this->assertSame('wallet', $order->payment_method);
         $this->assertSame('replacement', $order->subscription_action);
         $this->assertSame(2599, $order->amount_kopecks);
+        $this->assertSame(2401, $user->fresh()->balance_kopecks);
         $this->assertDatabaseHas('subscriptions', [
             'id' => $subscription->id,
             'tariff_id' => $currentTariff->id,
@@ -1624,22 +1612,10 @@ class SubscriptionFlowTest extends TestCase
         ]);
     }
 
-    public function test_nowpayments_replacement_order_is_marked_separately_from_renewal(): void
+    public function test_wallet_replacement_order_is_marked_separately_from_renewal(): void
     {
         Queue::fake();
-        Http::fake([
-            'https://api.nowpayments.io/v1/invoice' => Http::response([
-                'id' => 'replacement-invoice',
-                'invoice_url' => 'https://nowpayments.io/payment/?iid=replacement-invoice',
-            ], 201),
-        ]);
-        PaymentSettings::current()->update([
-            'nowpayments_api_key' => 'private-api-key',
-            'nowpayments_ipn_secret' => 'private-ipn-secret',
-            'nowpayments_enabled' => true,
-            'nowpayments_rub_verified' => true,
-        ]);
-        $user = User::factory()->create();
+        $user = User::factory()->create(['balance_kopecks' => 5000]);
         $currentTariff = $this->createTariff();
         $newTariff = Tariff::query()->create([
             'name' => 'Quarterly',
@@ -1663,14 +1639,15 @@ class SubscriptionFlowTest extends TestCase
         ]);
 
         $this->actingAs($user)->post(route('checkout.nowpayments.replace', $newTariff))
-            ->assertRedirect('https://nowpayments.io/payment/?iid=replacement-invoice');
+            ->assertRedirect()->assertSessionHas('status');
 
         $this->assertDatabaseHas('orders', [
             'user_id' => $user->id,
             'tariff_id' => $newTariff->id,
             'subscription_action' => 'replacement',
-            'payment_method' => 'nowpayments',
+            'payment_method' => 'wallet',
             'amount_kopecks' => 2599,
+            'status' => 'paid_unassigned',
         ]);
     }
 
@@ -1978,7 +1955,7 @@ class SubscriptionFlowTest extends TestCase
         $this->assertDatabaseHas('telegram_link_tokens', ['user_id' => $user->id, 'used_at' => now()]);
     }
 
-    public function test_telegram_stars_callback_creates_a_real_xtr_invoice_for_the_linked_user(): void
+    public function test_telegram_stars_callback_does_not_create_an_invoice(): void
     {
         config([
             'services.telegram.bot_token' => 'bot-token',
@@ -2001,20 +1978,11 @@ class SubscriptionFlowTest extends TestCase
             ],
         ], ['X-Telegram-Bot-Api-Secret-Token' => 'webhook-secret'])->assertOk();
 
-        $order = Order::query()->where('user_id', $user->id)->firstOrFail();
-        $this->assertSame('telegram_stars', $order->payment_method);
-        $this->assertSame('XTR', $order->payment_currency);
-        $this->assertSame(50, $order->payment_amount_units);
-        $this->assertSame('pending', $order->status);
-
-        Http::assertSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/sendInvoice')
-            && data_get($request->data(), 'currency') === 'XTR'
-            && data_get($request->data(), 'provider_token') === ''
-            && data_get($request->data(), 'prices.0.amount') === 50
-            && data_get($request->data(), 'payload') === $order->reference);
+        $this->assertDatabaseCount('orders', 0);
+        Http::assertNotSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/sendInvoice'));
     }
 
-    public function test_telegram_stars_invoice_api_failure_does_not_mark_order_paid(): void
+    public function test_telegram_stars_invoice_is_not_requested_even_when_stars_setting_is_set(): void
     {
         config([
             'services.telegram.bot_token' => 'bot-token',
@@ -2036,16 +2004,11 @@ class SubscriptionFlowTest extends TestCase
             ],
         ], ['X-Telegram-Bot-Api-Secret-Token' => 'webhook-secret'])->assertOk();
 
-        $this->assertDatabaseHas('orders', [
-            'user_id' => $user->id,
-            'payment_method' => 'telegram_stars',
-            'status' => 'payment_failed',
-            'payment_id' => null,
-            'paid_at' => null,
-        ]);
+        $this->assertDatabaseCount('orders', 0);
+        Http::assertNotSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/sendInvoice'));
     }
 
-    public function test_telegram_stars_checks_pre_checkout_and_processes_a_successful_payment_once(): void
+    public function test_telegram_stars_pre_checkout_is_always_rejected(): void
     {
         config([
             'services.telegram.bot_token' => 'bot-token',
@@ -2070,53 +2033,12 @@ class SubscriptionFlowTest extends TestCase
         $this->postJson('/webhooks/telegram', $preCheckout, $headers)->assertOk();
         $this->assertDatabaseHas('orders', [
             'id' => $order->id,
-            'telegram_pre_checkout_id' => 'pre-checkout-1',
-            'paid_at' => null,
-        ]);
-
-        $duplicatePreCheckout = $preCheckout;
-        $duplicatePreCheckout['pre_checkout_query']['id'] = 'pre-checkout-2';
-        $this->postJson('/webhooks/telegram', $duplicatePreCheckout, $headers)->assertOk();
-        $this->assertDatabaseHas('orders', [
-            'id' => $order->id,
-            'telegram_pre_checkout_id' => 'pre-checkout-1',
+            'telegram_pre_checkout_id' => null,
             'paid_at' => null,
         ]);
         Http::assertSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/answerPreCheckoutQuery')
-            && data_get($request->data(), 'pre_checkout_query_id') === 'pre-checkout-2'
+            && data_get($request->data(), 'pre_checkout_query_id') === 'pre-checkout-1'
             && data_get($request->data(), 'ok') === false);
-
-        Queue::fake();
-        $successfulUpdate = [
-            'message' => [
-                'chat' => ['id' => 321],
-                'from' => ['id' => 654],
-                'successful_payment' => [
-                    'currency' => 'XTR',
-                    'total_amount' => 50,
-                    'invoice_payload' => $order->reference,
-                    'telegram_payment_charge_id' => 'charge-123',
-                ],
-            ],
-        ];
-
-        $this->postJson('/webhooks/telegram', $successfulUpdate, $headers)->assertOk();
-        $paidAt = Order::query()->findOrFail($order->id)->paid_at;
-        $this->postJson('/webhooks/telegram', $successfulUpdate, $headers)->assertOk();
-
-        $this->assertDatabaseHas('orders', [
-            'id' => $order->id,
-            'payment_id' => 'telegram-stars:charge-123',
-            'status' => 'paid_unassigned',
-            'paid_at' => $paidAt,
-        ]);
-        $this->assertDatabaseCount('subscriptions', 0);
-        $this->assertDatabaseHas('payment_events', [
-            'order_id' => $order->id,
-            'provider' => 'telegram_stars',
-            'event_type' => 'webhook_verified',
-            'status_to' => 'paid_unassigned',
-        ]);
     }
 
     public function test_telegram_stars_rejects_mismatched_pre_checkout_without_authorizing_order(): void
@@ -2150,7 +2072,7 @@ class SubscriptionFlowTest extends TestCase
             && data_get($request->data(), 'ok') === false);
     }
 
-    public function test_telegram_stars_does_not_mark_a_success_event_paid_when_amount_does_not_match(): void
+    public function test_legacy_telegram_stars_payment_does_not_change_wallet_or_order(): void
     {
         config([
             'services.telegram.bot_token' => 'bot-token',
@@ -2192,7 +2114,7 @@ class SubscriptionFlowTest extends TestCase
             'paid_at' => null,
         ]);
         Http::assertSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/sendMessage')
-            && str_contains(data_get($request->data(), 'text', ''), 'не удалось сопоставить'));
+            && str_contains(data_get($request->data(), 'text', ''), 'Telegram Stars отключена'));
     }
 
     #[DataProvider('threeXUiInboundSettingsProvider')]

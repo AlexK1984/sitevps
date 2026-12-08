@@ -36,7 +36,9 @@ class YooKassaClient
                     'type' => 'redirect',
                     'return_url' => $returnUrl,
                 ],
-                'description' => 'VPN: '.$order->tariff->name,
+                'description' => $order->purpose === 'wallet_topup'
+                    ? 'Пополнение лицевого счёта'
+                    : 'VPN: '.$order->tariff->name,
                 'metadata' => ['order_reference' => $order->reference],
             ];
 
@@ -50,7 +52,9 @@ class YooKassaClient
                 $receipt = [
                     'customer' => ['email' => $order->user->email],
                     'items' => [[
-                        'description' => 'VPN-подписка: '.$order->tariff->name,
+                        'description' => $order->purpose === 'wallet_topup'
+                            ? 'Пополнение лицевого счёта'
+                            : 'VPN-подписка: '.$order->tariff->name,
                         'quantity' => '1.00',
                         'amount' => $payload['amount'],
                         'vat_code' => (int) $vatCode,
