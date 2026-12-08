@@ -36,6 +36,9 @@ Route::put('/account/password', [AccountController::class, 'updatePassword'])
     ->middleware(['auth', 'active', 'throttle:5,1'])
     ->name('account.password.update');
 Route::post('/telegram/link', [DashboardController::class, 'createTelegramLink'])->middleware(['auth', 'active'])->name('telegram.link');
+Route::post('/wallet/top-up', [PaymentController::class, 'createWalletTopUp'])
+    ->middleware(['auth', 'active', 'throttle:10,1'])
+    ->name('wallet.top-up');
 Route::post('/checkout/{tariff}', [PaymentController::class, 'create'])
     ->middleware(['auth', 'active', 'throttle:10,1'])
     ->name('checkout');
@@ -74,6 +77,9 @@ Route::prefix('admin')
         Route::get('/system', [AdminController::class, 'page'])->defaults('section', 'system')->name('system');
         Route::get('/users/{user}/edit', [AdminController::class, 'editUser'])->name('users.edit');
         Route::put('/users/{user}', [AdminController::class, 'updateUser'])->name('users.update');
+        Route::post('/users/{user}/wallet', [AdminController::class, 'adjustUserWallet'])
+            ->middleware('throttle:10,1')
+            ->name('users.wallet');
         Route::post('/users/{user}/ban', [AdminController::class, 'banUser'])->name('users.ban');
         Route::post('/users/{user}/restore', [AdminController::class, 'restoreUser'])->name('users.restore');
         Route::delete('/users/{user}', [AdminController::class, 'softDeleteUser'])->name('users.delete');

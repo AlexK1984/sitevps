@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 #[Fillable([
     'reference',
+    'purpose',
+    'checkout_idempotency_key',
     'user_id',
     'tariff_id',
     'panel_id',
@@ -57,6 +59,7 @@ class Order extends Model
     {
         return [
             'pending' => 'Ожидает оплаты',
+            'wallet_credited' => 'Баланс пополнен',
             'payment_failed' => 'Ошибка оплаты',
             'paid_unassigned' => 'Оплачено, ожидает назначения панели',
             'provisioning' => $this->subscription_action === 'replacement' ? 'Выдаём новый тариф' : 'Выдаём доступ',
@@ -72,6 +75,7 @@ class Order extends Model
         }
 
         return match ($this->payment_method) {
+            'wallet' => 'Лицевой счёт',
             'telegram_stars' => 'Telegram Stars',
             'nowpayments' => 'NOWPayments',
             default => 'ЮKassa',
@@ -80,6 +84,10 @@ class Order extends Model
 
     public function subscriptionActionLabel(): string
     {
+        if ($this->purpose === 'wallet_topup') {
+            return 'Пополнение лицевого счёта';
+        }
+
         return $this->subscription_action === 'replacement' ? 'Смена тарифа' : 'Покупка / продление';
     }
 
@@ -87,6 +95,10 @@ class Order extends Model
     {
         if ($this->is_test) {
             return 'TEST · без списания';
+        }
+
+        if ($this->payment_method === 'wallet') {
+            return number_format($this->amount_kopecks / 100, 2, ',', ' ').' ₽';
         }
 
         if ($this->payment_currency === 'XTR') {

@@ -9,6 +9,7 @@
                     <option value="nowpayments" @selected($eventProvider === 'nowpayments')>NOWPayments</option>
                     <option value="telegram_stars" @selected($eventProvider === 'telegram_stars')>Telegram Stars</option>
                     <option value="internal_test" @selected($eventProvider === 'internal_test')>Внутренний тест</option>
+                    <option value="wallet" @selected($eventProvider === 'wallet')>Лицевой счёт</option>
                 </select>
             </label>
         </form>

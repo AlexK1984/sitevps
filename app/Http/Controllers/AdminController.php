@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\InternalTestPaymentException;
 use App\Exceptions\PanelApiException;
 use App\Exceptions\PaymentGatewayException;
+use App\Exceptions\WalletException;
 use App\Jobs\ProvisionSubscription;
 use App\Models\AdminAuditLog;
 use App\Models\Order;
@@ -21,6 +22,7 @@ use App\Services\NowPaymentsClient;
 use App\Services\PaymentEventLogger;
 use App\Services\RuntimeMailSettings;
 use App\Services\ThreeXUiClient;
+use App\Services\WalletService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -103,7 +105,7 @@ class AdminController extends Controller
     private function paymentEventsViewData(Request $request): array
     {
         $eventProvider = $request->query('event_provider');
-        if (! in_array($eventProvider, ['yookassa', 'nowpayments', 'telegram_stars', 'internal_test'], true)) {
+        if (! in_array($eventProvider, ['yookassa', 'nowpayments', 'telegram_stars', 'internal_test', 'wallet'], true)) {
             $eventProvider = null;
         }
 
@@ -152,6 +154,8 @@ class AdminController extends Controller
             'user' => $user->load(['assignedPanel', 'subscription.tariff', 'subscription.panel']),
             'siteContent' => SiteContent::current(),
             'userOrders' => $user->orders()->with('tariff')->latest()->limit(20)->get(),
+            'walletTransactions' => $user->walletTransactions()->with('actor')->latest()->limit(20)->get(),
+            'walletAdjustmentIdempotencyKey' => (string) Str::uuid(),
             'panels' => Panel::query()->orderBy('name')->get(),
             'tariffs' => Tariff::query()->orderBy('name')->get(),
         ]);
@@ -302,6 +306,41 @@ class AdminController extends Controller
         }
 
         return redirect()->route('admin.users.edit', $user)->with('status', 'Данные пользователя обновлены.');
+    }
+
+    public function adjustUserWallet(Request $request, User $user, WalletService $wallet): RedirectResponse
+    {
+        $validated = $request->validate([
+            'amount_rubles' => ['required', 'string', 'regex:/^[+-]?\d{1,12}(?:[.,]\d{1,2})?$/'],
+            'reason' => ['required', 'string', 'max:255'],
+            'idempotency_key' => ['nullable', 'uuid'],
+        ]);
+
+        try {
+            $transaction = $wallet->adjustFromRubles(
+                $user,
+                $request->user(),
+                $validated['amount_rubles'],
+                $validated['reason'],
+                $validated['idempotency_key'] ?? 'admin-wallet-adjustment:'.Str::uuid(),
+            );
+        } catch (WalletException $exception) {
+            return back()->withErrors(['wallet' => $exception->getMessage()]);
+        }
+
+        if (! $transaction->wasRecentlyCreated) {
+            return redirect()->route('admin.users.edit', $user)
+                ->with('status', 'Эта корректировка уже была применена ранее.');
+        }
+
+        AdminAuditLog::query()->create([
+            'actor_id' => $request->user()->id,
+            'subject_user_id' => $user->id,
+            'action' => 'wallet_balance_adjusted',
+            'summary' => 'Баланс пользователя изменён на '.$validated['amount_rubles'].' ₽. Причина: '.$validated['reason'],
+        ]);
+
+        return back()->with('status', 'Лицевой счёт пользователя изменён.');
     }
 
     public function banUser(Request $request, User $user, ThreeXUiClient $client): RedirectResponse
@@ -469,7 +508,6 @@ class AdminController extends Controller
             'slug' => ['required', 'alpha_dash:ascii', 'max:120', 'unique:tariffs,slug'],
             'description' => ['nullable', 'string', 'max:1000'],
             'price_rubles' => ['required', 'numeric', 'gt:0', 'regex:/^\d{1,8}(?:\.\d{1,2})?$/'],
-            'price_stars' => ['nullable', 'integer', 'min:1', 'max:10000000'],
             'duration_days' => ['required', 'integer', 'min:1', 'max:3650'],
             'traffic_gb' => ['required', 'integer', 'min:1', 'max:100000'],
             'connection_limit' => ['required', 'integer', 'min:1', 'max:100'],
@@ -489,7 +527,6 @@ class AdminController extends Controller
             'slug' => ['required', 'alpha_dash:ascii', 'max:120', 'unique:tariffs,slug,'.$tariff->id],
             'description' => ['nullable', 'string', 'max:1000'],
             'price_rubles' => ['required', 'numeric', 'gt:0', 'regex:/^\d{1,8}(?:\.\d{1,2})?$/'],
-            'price_stars' => ['nullable', 'integer', 'min:1', 'max:10000000'],
             'duration_days' => ['required', 'integer', 'min:1', 'max:3650'],
             'traffic_gb' => ['required', 'integer', 'min:1', 'max:100000'],
             'connection_limit' => ['required', 'integer', 'min:1', 'max:100'],
@@ -506,7 +543,6 @@ class AdminController extends Controller
     {
         $validated = $request->validate([
             'yookassa_enabled' => ['required', 'boolean'],
-            'telegram_stars_enabled' => ['required', 'boolean'],
             'nowpayments_enabled' => ['sometimes', 'boolean'],
         ]);
 
@@ -526,7 +562,7 @@ class AdminController extends Controller
             }
             $validated['nowpayments_enabled'] = $enableNowPayments;
         }
-        $settings->update($validated);
+        $settings->update($validated + ['telegram_stars_enabled' => false]);
 
         if ($wasNowPaymentsEnabled !== $settings->nowpayments_enabled) {
             AdminAuditLog::query()->create([

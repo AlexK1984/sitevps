@@ -35,6 +35,7 @@ class AdminAuditLog extends Model
             'smtp_settings_updated' => 'Обновлены настройки SMTP',
             'payment_credentials_updated' => 'Обновлены реквизиты платежей',
             'nowpayments_checkout_toggled' => 'Изменён статус криптооплаты',
+            'wallet_balance_adjusted' => 'Изменён баланс лицевого счёта',
             'nowpayments_rub_verified' => 'Проверена валюта RUB',
             'nowpayments_rub_verification_failed' => 'Не пройдена проверка валюты RUB',
             'test_payment_feature_toggled' => 'Изменена доступность тестовых оплат',

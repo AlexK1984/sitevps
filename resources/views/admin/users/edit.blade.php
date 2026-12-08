@@ -75,6 +75,28 @@
 </form>
 
 <section class="admin-section">
+    <div class="section-heading"><div><span class="eyebrow">ОБЩИЙ С ЛИЧНЫМ КАБИНЕТОМ И TELEGRAM</span><h2>Лицевой счёт</h2></div></div>
+    <div class="panel-card admin-form">
+        <p>Текущий баланс: <strong>{{ number_format($user->balance_kopecks / 100, 2, ',', ' ') }} ₽</strong>. Изменения сразу видны на сайте и в привязанном Telegram.</p>
+        <form method="post" action="{{ route('admin.users.wallet', $user) }}">
+            @csrf
+            <input type="hidden" name="idempotency_key" value="{{ $walletAdjustmentIdempotencyKey }}">
+            <label>Изменение, ₽ (например, 250 или -50)<input name="amount_rubles" value="{{ old('amount_rubles') }}" required inputmode="decimal"></label>
+            @error('amount_rubles')<p class="notice notice-error">{{ $message }}</p>@enderror
+            <label>Причина изменения<input name="reason" value="{{ old('reason') }}" maxlength="255" required></label>
+            @error('reason')<p class="notice notice-error">{{ $message }}</p>@enderror
+            @error('wallet')<p class="notice notice-error">{{ $message }}</p>@enderror
+            <button class="button button-full" type="submit">Изменить баланс</button>
+        </form>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Дата</th><th>Изменение</th><th>Баланс после операции</th><th>Причина</th><th>Администратор</th></tr></thead><tbody>
+        @forelse($walletTransactions as $transaction)
+            <tr><td>{{ $transaction->created_at->format('d.m.Y H:i') }}</td><td>{{ $transaction->amountLabel() }}</td><td>{{ number_format($transaction->balance_after_kopecks / 100, 2, ',', ' ') }} ₽</td><td>{{ $transaction->reason }}</td><td>{{ $transaction->actor?->email ?? 'Система' }}</td></tr>
+        @empty<tr><td colspan="5" class="empty-cell">Операций пока нет.</td>@endforelse
+    </tbody></table></div>
+</section>
+
+<section class="admin-section">
     <div class="section-heading"><div><span class="eyebrow">ВОССТАНОВЛЕНИЕ ДОСТУПА</span><h2>Сброс пароля по email</h2></div></div>
     <p class="muted">Отправьте пользователю стандартную одноразовую ссылку сброса пароля. Пароль не просматривается и не задаётся администратором; ссылка действует 60 минут и отправляется через настроенную SMTP-почту.</p>
     <form method="post" action="{{ route('admin.users.password-reset', $user) }}">
