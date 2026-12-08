@@ -45,6 +45,8 @@ curl -fsSL https://raw.githubusercontent.com/AlexK1984/sitevps/alexk1984-vpn-sub
 curl -fsSL https://raw.githubusercontent.com/AlexK1984/sitevps/alexk1984-vpn-subscriptions-site/scripts/update.sh | sudo bash
 ```
 
+Updater не создаёт резервную копию. Автоматического отката нет.
+
 ## Настройка
 
 В `/admin` создайте тарифы и настройте 3x-ui, платёжные сервисы и Telegram. Пользователь пополняет баланс, затем оплачивает с него подписку. Команды бота: `/balance`, `/topup`, `/plans`; администратор может проверить баланс по email и выполнить `/adjust_balance email сумма причина`.
